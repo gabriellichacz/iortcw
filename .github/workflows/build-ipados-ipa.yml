@@ -1,0 +1,64 @@
+# Builds the unsigned iPadOS .ipa (single-player campaign) on a GitHub-hosted
+# macOS runner, so no local Mac is needed. The result is uploaded as a workflow
+# artifact and is meant to be signed on install (iloader / AltStore / SideStore).
+#
+# No game data is involved: the .pk3 files are copied onto the iPad afterwards.
+
+name: Build iPadOS IPA
+
+on:
+  push:
+    branches: [ci/ipados-ipa]
+  workflow_dispatch:
+    inputs:
+      tree:
+        description: "Which game to build: SP (campaign) or MP (multiplayer)"
+        required: true
+        default: SP
+        type: choice
+        options: [SP, MP]
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 90
+
+    env:
+      IORTCW_TREE: ${{ inputs.tree || 'SP' }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          # The build number is `git rev-list --count HEAD`, so fetch history.
+          fetch-depth: 0
+
+      - name: Select the newest stable Xcode
+        run: |
+          ls -d /Applications/Xcode*.app
+          XC="$(ls -d /Applications/Xcode_*.app | grep -viE 'beta|rc' | sort -V | tail -1)"
+          echo "Using $XC"
+          sudo xcode-select -s "$XC/Contents/Developer"
+          echo "DEVELOPER_DIR=$XC/Contents/Developer" >> "$GITHUB_ENV"
+          xcodebuild -version
+          xcodebuild -showsdks | grep -i ios || true
+          cmake --version
+
+      - name: Build unsigned IPA
+        run: sh ios/scripts/build-ipa.sh
+
+      - name: Locate IPA
+        id: ipa
+        run: |
+          IPA="$(ls build/ipa*/*.ipa | head -1)"
+          echo "path=$IPA" >> "$GITHUB_OUTPUT"
+          ls -lh "$IPA"
+          shasum -a 256 "$IPA"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: iORTCW-${{ env.IORTCW_TREE }}-ipa
+          path: ${{ steps.ipa.outputs.path }}
+          if-no-files-found: error
+          retention-days: 14
